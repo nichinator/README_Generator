@@ -1,0 +1,39 @@
+# --- macOS System Files ---
+.DS_Store
+.AppleDouble
+.LSOverride
+._*
+.Spotlight-V100
+.Trashes
+
+# --- Python Bytecode & Caches ---
+__pycache__/
+*.py[codz]
+*$py.class
+*.so
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# --- Virtual Environments & Secrets ---
+.venv/
+venv/
+env/
+ENV/
+.env
+.env.*
+!.env.example
+
+# --- Packaging & Build Artifacts ---
+build/
+dist/
+*.egg-info/
+.eggs/
+wheels/
+
+# --- Jupyter & IDEs ---
+.ipynb_checkpoints/
+.vscode/
+.idea/
