@@ -2,7 +2,8 @@
 
 Collects source and header files, preserves their line numbers, and optionally
 uses OpenAI to extract structured documentation claims with source evidence,
-then generates a Markdown README and companion evidence report from saved claims.
+then uses OpenAI to synthesize a user-facing Markdown README from saved claims
+and a build plan, alongside a companion evidence report.
 Requires Python 3.10 or newer.
 
 ## Setup
@@ -15,8 +16,8 @@ export OPENAI_API_KEY="your-api-key"
 ```
 
 The API key is read from the environment. `.env` files are not loaded automatically.
-An API key is needed for `--analyze` and build discovery. Rendering saved claims
-and validating a saved build plan do not need an API key.
+An API key is needed for `--analyze`, build discovery, and `--generate-readme`.
+Validating a saved build plan does not need an API key.
 
 ## Usage
 
@@ -32,15 +33,19 @@ Analyze the source and save candidate claims:
 python main.py /path/to/c-or-cpp-project --analyze --output claims.json
 ```
 
-Generate documentation from that JSON without another API call:
+Discover a build plan, then synthesize documentation using both saved JSON files:
 
 ```sh
-python main.py /path/to/c-or-cpp-project --generate-readme --claims claims.json
+python main.py /path/to/c-or-cpp-project --discover-build --output build-plan.json
+python main.py /path/to/c-or-cpp-project --generate-readme --claims claims.json --build-plan build-plan.json
 ```
 
-This writes `README.generated.md` and `README.generated.evidence.md` inside the
-source project. To choose the README location, add `--output /path/to/README.md`;
-the report is placed beside it as `README.evidence.md`. Neither file is overwritten.
+This writes `README.md` and `README.evidence.md` inside the source project.
+To choose another location, add `--output /path/to/README.generated.md`; the report
+is placed beside it as `README.generated.evidence.md`. Neither file is overwritten.
+Both `--claims` and `--build-plan` are required for README generation. This step
+sends the saved claims (including source excerpts) and checked build plan to
+OpenAI and uses API credits. It does not execute build commands.
 
 Analysis sends the collected source text to OpenAI and uses API credits. Existing
 output files are never overwritten. Omit `--output` to print JSON to stdout.
@@ -93,24 +98,42 @@ Automatic semantic verification is not implemented here.
 
 ## Document generation
 
-`document_generation.generate_documentation(project, claims_file, output=None)`
-loads saved JSON using the analysis schema and rechecks every citation against
-the current project before writing either Markdown file. Changed or missing
-cited source causes generation to stop. An empty claims list is rejected.
+`document_generation.generate_documentation(project, claims_file, build_plan_file,
+output=None, *, model=None, client=None, timeout=120.0)` loads both saved inputs.
+It rechecks every claim citation and validates the build plan's schema, source
+fingerprint, evidence locations, and supported command forms against the current
+project before contacting OpenAI. Missing or changed evidence, stale plans,
+empty claims, and existing output files stop generation before an API request.
 
-The renderer uses the six claim categories as fixed README sections, preserves
-the supplied statements, includes unknowns, and links every claim to its evidence
-in the companion report. Empty sections are marked as undocumented; no build,
-installation, or license information is invented. Statements are rendered as
-literal prose, so embedded Markdown or HTML cannot change the document structure.
-The report contains all exact source excerpts, relative source links with line
-anchors, and the scope of validation. Line-anchor navigation depends on the
-Markdown viewer. Identical inputs and output paths produce identical Markdown.
+The Responses API synthesizes the inputs into a finished Markdown README. The
+prompt asks for a clear overview, relevant features, prerequisites, build and
+usage instructions, supported options/defaults, and meaningful limitations. It
+merges related claims and omits empty sections. Build steps must preserve the
+plan's commands, order, assumptions, and platform restrictions. Proposed builds
+are described as unverified; unsupported plans do not acquire invented commands.
+Source-only unknowns may be resolved by the build plan, while unresolved issues
+remain explicit. The model is instructed to treat all input as reference data and
+avoid inventing licenses, URLs, dependencies, or behavior.
 
-Rendering uses no model calls. The API revision loop is used during analysis;
-invalid saved claims must be corrected or regenerated before rendering. Citation
-checks do not verify a claim's meaning or detect all behavior changes elsewhere
-in the source. Review the generated draft before publishing it.
+Generation uses `--model`/`OPENAI_MODEL` and `--timeout`, a 16,000-token output
+limit, up to two SDK retries, and `store=False`. The combined JSON payload is
+limited to 200,000 characters without truncation. Refused, incomplete, empty,
+or incorrectly framed responses are rejected before any output files are created.
+There is no template fallback. A supplied Python `client` remains caller-owned.
+
+The README contains a link to the locally rendered evidence report, which retains
+every original claim, exact source excerpt, relative source link with line
+anchors, and the checked build plan. Line-anchor navigation depends on the
+Markdown viewer. Evidence text is escaped as literal prose; the README is model
+authored Markdown and is not escaped. If writing either file fails, files created
+by that call are removed.
+
+The generated wording is not deterministic or automatically checked for semantic
+accuracy or command fidelity. Citation checks verify source locations and quotes,
+not the truth of the claims or synthesized examples. The generation step does not
+read build-result reports or prove build success. Review the README before
+publishing. Invalid saved inputs must be corrected or regenerated; the citation
+revision loop remains part of source analysis only.
 
 ## Build discovery and validation
 
@@ -131,8 +154,10 @@ Omit `--build-plan` to discover a new plan through the API and validate it in on
 command. Both discovery paths send source and selected build-file contents to
 OpenAI, require `OPENAI_API_KEY`, and consume API tokens. `--model` and `--timeout`
 configure the API call, while `--build-timeout` controls local command execution.
-API options cannot be combined with a saved `--build-plan` because that mode makes
-no API call. Omit `--output` to print JSON. Validation returns exit code 0 only when
+In `--validate-build` mode, API options cannot be combined with a saved
+`--build-plan` because that mode makes no API call. README generation still accepts
+API options alongside its required saved plan. Omit `--output` to print JSON in
+build modes. Validation returns exit code 0 only when
 all commands succeed; it saves build failure reports before returning exit code 1.
 Existing output files are never overwritten.
 
@@ -224,7 +249,9 @@ python -m unittest discover -s tests -v
 ```
 
 API tests use a mocked HTTP transport with the real SDK, including build-plan
-discovery; no API key or paid requests are needed. Validator tests execute explicit
+discovery and README synthesis; no API key or paid requests are needed. README
+tests cover both inputs, stale evidence, CLI options, API failures, client cleanup,
+and output preservation. Validator tests execute explicit
 model-output fixtures against temporary C/C++ and Make projects when local tools
 are installed. They cover saved-plan reuse, changed inputs, failure, timeout,
 missing tools, and output capture. CMake failure handling is mocked; installing

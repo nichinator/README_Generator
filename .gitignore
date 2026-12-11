@@ -37,3 +37,6 @@ wheels/
 .ipynb_checkpoints/
 .vscode/
 .idea/
+
+# -- generated json files#
+*.json

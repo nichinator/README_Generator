@@ -9,20 +9,20 @@ from preprocessing import collect_source_files
 
 def main():
     parser = argparse.ArgumentParser(
-        description="Collect C/C++ source, analyze it with OpenAI, or generate Markdown from saved claims."
+        description="Collect C/C++ source or use OpenAI to analyze it and synthesize a README."
     )
     parser.add_argument("project", type=Path, help="Path to the project directory")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--analyze", action="store_true",
                         help="Send source code to OpenAI and return structured claims as JSON")
     mode.add_argument("--generate-readme", action="store_true",
-                      help="Generate a README and evidence report from saved claims without API calls")
+                      help="Use OpenAI to synthesize a README from saved claims and a build plan")
     mode.add_argument("--discover-build", action="store_true",
                       help="Ask OpenAI for build commands without executing them")
     mode.add_argument("--validate-build", action="store_true",
                       help="Validate an API-generated build plan in a temporary copy (trusted projects only)")
     parser.add_argument("--build-plan", type=Path,
-                        help="Saved API build-plan JSON to validate without another API call")
+                        help="Saved API build-plan JSON for --validate-build or --generate-readme")
     parser.add_argument("--build-system", choices=("auto", "cmake", "make", "compiler"),
                         help="Build system requested from OpenAI (default: auto)")
     parser.add_argument("--build-timeout", type=float,
@@ -30,16 +30,16 @@ def main():
     parser.add_argument("--claims", type=Path, help="Analysis JSON file (requires --generate-readme)")
     parser.add_argument("--model", help="OpenAI model (defaults to OPENAI_MODEL or gpt-6.1-terra)")
     parser.add_argument("--timeout", type=float,
-                        help="Network timeout in seconds for analysis (default: 120; retries add time)")
+                        help="API network timeout in seconds (default: 120; retries add time)")
     parser.add_argument("-o", "--output", type=Path,
-                        help="New JSON report or README path (README default: PROJECT/README.generated.md)")
+                        help="New JSON report or README path (README default: PROJECT/README.md)")
     args = parser.parse_args()
     build_mode = args.discover_build or args.validate_build
-    if (args.model or args.timeout is not None) and not (args.analyze or build_mode):
-        parser.error("--model and --timeout require --analyze or a build mode")
-    if args.build_plan and not args.validate_build:
-        parser.error("--build-plan requires --validate-build")
-    if args.build_plan and (args.model or args.timeout is not None):
+    if (args.model or args.timeout is not None) and not (args.analyze or args.generate_readme or build_mode):
+        parser.error("--model and --timeout require --analyze, --generate-readme, or a build mode")
+    if args.build_plan and not (args.validate_build or args.generate_readme):
+        parser.error("--build-plan requires --validate-build or --generate-readme")
+    if args.validate_build and args.build_plan and (args.model or args.timeout is not None):
         parser.error("--model and --timeout do not apply when validating a saved --build-plan")
     if args.output and not (args.analyze or args.generate_readme or build_mode):
         parser.error("--output requires an analysis, documentation, or build mode")
@@ -51,8 +51,8 @@ def main():
         parser.error("--build-timeout must be a finite number greater than zero")
     if args.claims and not args.generate_readme:
         parser.error("--claims requires --generate-readme")
-    if args.generate_readme and not args.claims:
-        parser.error("--generate-readme requires --claims")
+    if args.generate_readme and not (args.claims and args.build_plan):
+        parser.error("--generate-readme requires --claims and --build-plan")
     if args.timeout is not None and (not math.isfinite(args.timeout) or args.timeout <= 0):
         parser.error("--timeout must be a finite number greater than zero")
     if args.output and args.output.exists():
@@ -97,7 +97,10 @@ def main():
         except ImportError:
             parser.exit(1, "Error: install dependencies with pip install -r requirements.txt\n")
         try:
-            readme, report = generate_documentation(args.project, args.claims, args.output)
+            readme, report = generate_documentation(
+                args.project, args.claims, args.build_plan, args.output,
+                model=args.model, timeout=args.timeout if args.timeout is not None else 120.0,
+            )
         except (AnalysisError, OSError, UnicodeError, ValueError) as error:
             parser.exit(1, f"Error: {error}\n")
         print(f"README: {readme}\nEvidence report: {report}", file=sys.stderr)
