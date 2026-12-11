@@ -18,11 +18,13 @@ def main():
     mode.add_argument("--generate-readme", action="store_true",
                       help="Generate a README and evidence report from saved claims without API calls")
     mode.add_argument("--discover-build", action="store_true",
-                      help="Discover or infer build commands without executing them")
+                      help="Ask OpenAI for build commands without executing them")
     mode.add_argument("--validate-build", action="store_true",
-                      help="Execute build commands in a temporary copy (trusted projects only)")
+                      help="Validate an API-generated build plan in a temporary copy (trusted projects only)")
+    parser.add_argument("--build-plan", type=Path,
+                        help="Saved API build-plan JSON to validate without another API call")
     parser.add_argument("--build-system", choices=("auto", "cmake", "make", "compiler"),
-                        help="Build system selection (default: auto)")
+                        help="Build system requested from OpenAI (default: auto)")
     parser.add_argument("--build-timeout", type=float,
                         help="Total command execution timeout for --validate-build (default: 120 seconds)")
     parser.add_argument("--claims", type=Path, help="Analysis JSON file (requires --generate-readme)")
@@ -32,9 +34,13 @@ def main():
     parser.add_argument("-o", "--output", type=Path,
                         help="New JSON report or README path (README default: PROJECT/README.generated.md)")
     args = parser.parse_args()
-    if (args.model or args.timeout is not None) and not args.analyze:
-        parser.error("--model and --timeout require --analyze")
     build_mode = args.discover_build or args.validate_build
+    if (args.model or args.timeout is not None) and not (args.analyze or build_mode):
+        parser.error("--model and --timeout require --analyze or a build mode")
+    if args.build_plan and not args.validate_build:
+        parser.error("--build-plan requires --validate-build")
+    if args.build_plan and (args.model or args.timeout is not None):
+        parser.error("--model and --timeout do not apply when validating a saved --build-plan")
     if args.output and not (args.analyze or args.generate_readme or build_mode):
         parser.error("--output requires an analysis, documentation, or build mode")
     if args.build_system and not build_mode:
@@ -53,22 +59,29 @@ def main():
         parser.error(f"Output already exists: {args.output}")
 
     if build_mode:
-        from build_discovery import discover_build_plan
-        from build_validation import validate_build
+        try:
+            from build_discovery import discover_build_plan, load_build_plan
+            from build_validation import validate_build
+            from openai_api import AnalysisError
+        except ImportError:
+            parser.exit(1, "Error: install dependencies with pip install -r requirements.txt\n")
         try:
             system = args.build_system or "auto"
             if args.validate_build:
                 result = validate_build(args.project, system=system,
-                                        timeout=args.build_timeout if args.build_timeout is not None else 120.0)
+                                        timeout=args.build_timeout if args.build_timeout is not None else 120.0,
+                                        plan=load_build_plan(args.build_plan) if args.build_plan else None,
+                                        model=args.model, api_timeout=args.timeout if args.timeout is not None else 120.0)
             else:
-                result = discover_build_plan(args.project, system).to_dict()
+                result = discover_build_plan(args.project, system, model=args.model,
+                                             timeout=args.timeout if args.timeout is not None else 120.0).to_dict()
             encoded = json.dumps(result, indent=2, ensure_ascii=False) + "\n"
             if args.output:
                 with args.output.open("x", encoding="utf-8") as output:
                     output.write(encoded)
             else:
                 print(encoded, end="")
-        except (OSError, UnicodeError, ValueError) as error:
+        except (AnalysisError, OSError, UnicodeError, ValueError) as error:
             parser.exit(1, f"Error: {error}\n")
         if args.validate_build:
             print(f"Build validation: {result['status']}. "

@@ -1,0 +1,26 @@
+{
+  "system": "make",
+  "origin": "discovered",
+  "evidence": [
+    "makefile"
+  ],
+  "assumptions": [
+    "The default Make target builds the intended program.",
+    "Required tools and external dependencies are already installed.",
+    "-B forces recipes to run even when copied outputs appear up to date."
+  ],
+  "steps": [
+    {
+      "description": "Build default Make target",
+      "argv": [
+        "make",
+        "-B",
+        "-f",
+        "makefile"
+      ],
+      "command": "make -B -f makefile"
+    }
+  ],
+  "working_directory": "project root",
+  "validated": false
+}

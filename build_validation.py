@@ -14,7 +14,7 @@ import subprocess
 import tempfile
 import time
 
-from build_discovery import BuildPlan, discover_build_plan
+from build_discovery import BuildPlan, check_build_plan, collect_build_files, discover_build_plan
 from preprocessing import EXCLUDED_DIRECTORIES
 
 MAX_LOG_BYTES = 64 * 1024
@@ -103,13 +103,16 @@ def _snapshot(directory: Path) -> dict[str, str]:
     return manifest
 
 
-def validate_build(project: Path, *, system: str = "auto", timeout: float = 120.0) -> dict:
-    """Discover and run a build, preserving the original project.
+def validate_build(
+    project: Path, *, system: str = "auto", timeout: float = 120.0,
+    plan: BuildPlan | None = None, model: str | None = None, api_timeout: float = 120.0,
+) -> dict:
+    """Run a saved API plan or ask OpenAI for one, preserving the original project.
 
     Build scripts execute local code: this temporary copy is not a security
     sandbox. Only use with trusted projects. The compiled program is not run by
     this validator, though a project-defined build recipe can run arbitrary code.
-    The timeout is a total budget for command execution, excluding snapshot setup.
+    The timeout is a total budget for commands, excluding snapshot setup and API calls.
     """
     if not math.isfinite(timeout) or timeout <= 0:
         raise ValueError("Build timeout must be a finite number greater than zero.")
@@ -119,17 +122,21 @@ def validate_build(project: Path, *, system: str = "auto", timeout: float = 120.
     with tempfile.TemporaryDirectory(prefix="readme-build-") as temporary:
         working = Path(temporary) / "project"
         skipped = _copy_project(project, working)
-        plan: BuildPlan = discover_build_plan(working, system)
+        if plan is None:
+            plan = discover_build_plan(working, system, model=model, timeout=api_timeout)
+        check_build_plan(plan, collect_build_files(working), working)
+        if system != "auto" and plan.system not in {system, "unsupported"}:
+            raise ValueError("The saved plan does not match the requested build system.")
         manifest = _snapshot(working)
         tools = {step.argv[0]: shutil.which(step.argv[0]) for step in plan.steps}
         missing = sorted(tool for tool, location in tools.items() if location is None)
         report = {
-            "schema_version": 1,
+            "schema_version": 2,
             "project": str(project),
             "checked_at_utc": datetime.now(timezone.utc).isoformat(),
             "platform": platform.platform(),
             "plan": plan.to_dict(),
-            "status": "missing_tools" if missing else "passed",
+            "status": "unsupported" if plan.system == "unsupported" else "missing_tools" if missing else "passed",
             "success": False,
             "missing_tools": missing,
             "tools": tools,
@@ -145,7 +152,7 @@ def validate_build(project: Path, *, system: str = "auto", timeout: float = 120.
                 "Build scripts can execute arbitrary code; the copy is not a security sandbox.",
             ],
         }
-        if missing:
+        if missing or plan.system == "unsupported":
             return report
         deadline = time.monotonic() + timeout
         for step in plan.steps:

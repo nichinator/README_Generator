@@ -15,7 +15,8 @@ export OPENAI_API_KEY="your-api-key"
 ```
 
 The API key is read from the environment. `.env` files are not loaded automatically.
-An API key is needed only for `--analyze`, not for rendering saved claims.
+An API key is needed for `--analyze` and build discovery. Rendering saved claims
+and validating a saved build plan do not need an API key.
 
 ## Usage
 
@@ -113,42 +114,64 @@ in the source. Review the generated draft before publishing it.
 
 ## Build discovery and validation
 
-Discover candidate build instructions without running them:
+Ask OpenAI to discover or infer candidate build instructions without running them:
 
 ```sh
-python main.py /path/to/project --discover-build --output build-plan.json
+python main.py /path/to/project --discover-build --output build-plan-api.json
 ```
 
-Attempt the build and save its validation report:
+Validate those exact proposed instructions and save the results without a second
+API call:
 
 ```sh
-python main.py /path/to/project --validate-build --build-timeout 120 --output build-result.json
+python main.py /path/to/project --validate-build --build-plan build-plan-api.json --build-timeout 120 --output build-result-api.json
 ```
 
-These modes need no API key. Omit `--output` to print JSON. Validation returns exit
-code 0 only when all build commands succeed; it saves failure reports before
-returning exit code 1. Existing output files are never overwritten.
+Omit `--build-plan` to discover a new plan through the API and validate it in one
+command. Both discovery paths send source and selected build-file contents to
+OpenAI, require `OPENAI_API_KEY`, and consume API tokens. `--model` and `--timeout`
+configure the API call, while `--build-timeout` controls local command execution.
+API options cannot be combined with a saved `--build-plan` because that mode makes
+no API call. Omit `--output` to print JSON. Validation returns exit code 0 only when
+all commands succeed; it saves build failure reports before returning exit code 1.
+Existing output files are never overwritten.
 
-Discovery prefers a root `CMakeLists.txt`, then `GNUmakefile`, `makefile`, or
-`Makefile`. Use `--build-system cmake`, `make`, or `compiler` to override selection.
-CMake uses a fresh `.readme-build` directory and its default configuration/target.
-Make uses its default target with `-B` to force rebuilding copied outputs.
-Failed declared builds are reported; they do not silently fall back to inference.
+OpenAI chooses the build system, target, source files, language standard, compiler
+flags, include paths, and library flags. `--build-system cmake`, `make`, or
+`compiler` constrains that choice; `auto` leaves it to the model. There is no local
+recipe selection or compiler fallback. The model labels instructions as discovered
+or inferred, cites supplied files, and lists assumptions. If it cannot propose a
+supported recipe, it returns `unsupported`, which is never treated as a successful
+build. A failed build is reported rather than silently replaced by another recipe.
 
-When there is no supported build file, the compiler fallback proposes one
-executable from all discovered `.c`, `.cc`, `.cpp`, and `.cxx` files. It compiles C
-with `cc -std=c11`, C++ with `c++ -std=c++17`, and links with `c++` if any C++ is
-present. Source/header directories supply include paths. These are explicit
-assumptions, not discovered requirements. Projects with multiple entry points,
-generated code, external libraries, or special flags may fail and require a real
-build file. Root Make and CMake projects are the only build systems discovered
-automatically; README commands, install scripts, and other build systems are not
-parsed or executed as a fallback.
+`build_discovery.discover_build_plan(project, system="auto")` uses the Responses
+API with a strict structured-output schema. Evidence includes numbered C/C++
+source and header files, Makefiles, CMake configuration/presets, `.mk`/`.cmake`
+files, and selected Meson/Autotools configuration files. READMEs, `.env` files,
+symlinks, and excluded build/cache directories are not sent. Unsupported systems
+can be recognized from their configuration, but the executor currently supports
+only Make, CMake, and direct compiler recipes. Input is capped at 200,000 JSON
+characters without truncation. API failures do not trigger a local fallback.
 
-`build_discovery.discover_build_plan(project, system="auto")` returns the proposed
-commands, their source evidence, and assumptions. `build_validation.validate_build`
-copies the project to a temporary directory, discovers commands from that copy,
-checks tool availability, and runs command argument lists without a shell.
+Plans record `generated_by`, the model, and a fingerprint of the collected build
+inputs. `build_validation.validate_build` copies the project, loads or requests a
+plan, checks its schema, cited paths, input fingerprint and command forms, then
+checks tool availability and executes the proposed argument lists without a shell.
+It does not select flags, change the commands, or trust an API assertion of success.
+Saved plans are rejected if collected inputs have changed. This fingerprint does
+not track external dependencies or files outside the selected evidence set.
+Older plans from local heuristic discovery must be regenerated with
+`--discover-build`; the example filenames above avoid overwriting those artifacts.
+
+The supported command subset is checked in `build_command_checks.py`: compiler
+commands need an explicit output under `.readme-build`; CMake configure/build
+trees use that directory; Make uses `-B` to force recipes to run. Supported tools
+are `mkdir`, `make`, `cmake`, `cc`, `gcc`, `clang`, `c++`, `g++`, and `clang++`.
+Shell wrappers/operators, install/run/clean targets, response files, unsupported
+compiler flags, and paths outside the project are rejected before execution.
+Complex toolchains may require extending this supported subset. These checks
+constrain the direct commands but cannot sandbox the build scripts they invoke.
+
 The original project is not the build working directory. Generated build/cache
 directories, version-control directories, symbolic links, and special files are
 omitted from the copy and listed in the report.
@@ -159,14 +182,14 @@ host, network, environment, or absolute paths, and can run programs themselves.
 The validator does not separately launch the compiled program or install packages.
 Timeouts stop the process group on macOS/Linux; on other systems only the direct
 process is stopped. The command-execution timeout is a total budget across all
-steps, excluding copying and hashing the snapshot.
+steps, excluding copying, hashing, and API discovery.
 
 The JSON report records the selected commands, platform, available tool paths,
 input SHA-256 hashes, skipped paths, per-step exit codes, elapsed time, and combined
 stdout/stderr. It retains at most the last 64 KiB of each command's output and
 marks truncated logs. Temporary copies and compiled artifacts are removed after
 validation. Status distinguishes success, command failure, missing tools, launch
-errors, and timeouts. Passing proves only that these commands exited successfully
+errors, unsupported plans, and timeouts. Passing proves only that these commands exited successfully
 for this snapshot in this environment; it does not prove program correctness or
 portability. Build reports are separate from the claims JSON and are not yet
 automatically inserted into generated READMEs.
@@ -180,8 +203,9 @@ API references: [Python quickstart](https://developers.openai.com/api/docs/quick
 python -m unittest discover -s tests -v
 ```
 
-API tests use a mocked HTTP transport with the real SDK; no API key or paid
-requests are needed. Build tests compile temporary C/C++ fixtures and exercise
-Make when the required local tools are installed. They also test failure,
-timeout, missing-tool, and output-capture behavior. CMake command handling is
-mocked when testing failure behavior; installing CMake is not required for tests.
+API tests use a mocked HTTP transport with the real SDK, including build-plan
+discovery; no API key or paid requests are needed. Validator tests execute explicit
+model-output fixtures against temporary C/C++ and Make projects when local tools
+are installed. They cover saved-plan reuse, changed inputs, failure, timeout,
+missing tools, and output capture. CMake failure handling is mocked; installing
+CMake is not required for tests.
