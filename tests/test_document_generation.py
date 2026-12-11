@@ -1,5 +1,6 @@
 import contextlib
 import copy
+import hashlib
 import io
 import json
 import os
@@ -12,11 +13,11 @@ from urllib.parse import unquote
 import httpx
 from openai import OpenAI
 
-import main
-from build_discovery import (BuildEvidence, BuildPlan, BuildStep, build_input_digest,
+from readme_generator import cli as main
+from readme_generator.build_discovery import (BuildEvidence, BuildPlan, BuildStep, build_input_digest,
                              collect_build_files)
-from document_generation import SECTIONS, generate_documentation
-from openai_api import AnalysisError, DEFAULT_MODEL
+from readme_generator.document_generation import SECTIONS, generate_documentation
+from readme_generator.openai_api import AnalysisError, DEFAULT_MODEL
 
 
 README = """# Example project
@@ -144,6 +145,45 @@ class DocumentGenerationTests(unittest.TestCase):
             self.assertIn(f"## Claim {index}\n", report.read_text())
         self.assertEqual(report.read_text().count("Source: ["), 12)
         self.assertIn("#L2-L3", report.read_text())
+
+    def build_result(self):
+        return {
+            "schema_version": 2, "plan": dict(self.plan.to_dict(), validated=True),
+            "status": "passed", "success": True, "platform": "test-platform",
+            "checked_at_utc": "2026-12-11T00:00:00+00:00", "missing_tools": [],
+            "limitations": ["Local build only."],
+            "input_sha256": {"src/main.c": hashlib.sha256(self.source.read_bytes()).hexdigest()},
+            "steps": [{"argv": step.argv, "status": "passed", "returncode": 0,
+                       "output": "Private build log"} for step in self.plan.steps],
+        }
+
+    def test_build_result_summary_is_sent_but_logs_remain_local(self):
+        result = self.build_result()
+        _, evidence = self.generate(build_result=result)
+        inputs = json.loads(json.loads(self.requests[-1].content)["input"])
+        self.assertEqual(inputs["build_validation"]["status"], "passed")
+        self.assertNotIn("Private build log", json.dumps(inputs))
+        self.assertIn("Private build log", evidence.read_text())
+        self.assertNotIn("Commands were not executed.", evidence.read_text())
+
+    def test_stale_mismatched_and_false_success_results_stop_before_api(self):
+        for change in ("hash", "plan", "missing_step", "failed_step", "status", "missing_tools"):
+            result = self.build_result()
+            if change == "hash":
+                result["input_sha256"]["src/main.c"] = "stale"
+            elif change == "plan":
+                result["plan"]["model"] = "different-plan"
+            elif change == "missing_step":
+                result["steps"].pop()
+            elif change == "failed_step":
+                result["steps"][0]["returncode"] = 1
+            elif change == "status":
+                result["status"] = "failed"
+            else:
+                result["missing_tools"] = ["cc"]
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                self.generate(build_result=result)
+        self.assertEqual(self.requests, [])
 
     def test_rejects_changed_or_missing_cited_source_before_api(self):
         self.source.write_text("int main(int argc, char **argv) { return 0; }\n")
@@ -279,7 +319,7 @@ class DocumentGenerationTests(unittest.TestCase):
 
     def test_missing_key_payload_limit_and_invalid_timeout_fail_before_network(self):
         with patch.dict(os.environ, {}, clear=True), \
-                patch("document_generation.OpenAI") as factory, \
+                patch("readme_generator.document_generation.OpenAI") as factory, \
                 self.assertRaisesRegex(AnalysisError, "OPENAI_API_KEY"):
             generate_documentation(self.project, self.claims, self.plan_file)
         factory.assert_not_called()
@@ -307,7 +347,7 @@ class DocumentGenerationTests(unittest.TestCase):
                             http_client=httpx.Client(transport=httpx.MockTransport(
                                 lambda request: httpx.Response(200, json=self.body))))
             with patch.dict(os.environ, {"OPENAI_API_KEY": "test-key"}), \
-                    patch("document_generation.OpenAI", return_value=client):
+                    patch("readme_generator.document_generation.OpenAI", return_value=client):
                 if body["output"][0]["content"][0]["text"]:
                     paths = generate_documentation(self.project, self.claims, self.plan_file)
                     for path in paths:
@@ -335,7 +375,7 @@ class DocumentGenerationTests(unittest.TestCase):
                 "--build-plan", str(self.plan_file), "--model", "cli-model", "--timeout", "300",
                 "--output", str(output)]
         with patch("sys.argv", args), patch.dict(os.environ, {"OPENAI_API_KEY": "test-key"}), \
-                patch("document_generation.OpenAI", return_value=self.client), \
+                patch("readme_generator.document_generation.OpenAI", return_value=self.client), \
                 contextlib.redirect_stderr(io.StringIO()) as messages:
             main.main()
         self.assertTrue(output.is_file())

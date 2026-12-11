@@ -4,40 +4,159 @@ Collects source and header files, preserves their line numbers, and optionally
 uses OpenAI to extract structured documentation claims with source evidence,
 then uses OpenAI to synthesize a user-facing Markdown README from saved claims
 and a build plan, alongside a companion evidence report.
-Requires Python 3.10 or newer.
+Requires Python 3.10 or newer. The installed command is `readme-gen`.
 
-## Setup
+## Install from this checkout
+
+Run these commands from the repository folder:
 
 ```sh
 python3 -m venv .venv
 source .venv/bin/activate
-python -m pip install -r requirements.txt
+python -m pip install -e .
 export OPENAI_API_KEY="your-api-key"
 ```
 
 The API key is read from the environment. `.env` files are not loaded automatically.
-An API key is needed for `--analyze`, build discovery, and `--generate-readme`.
+An API key is needed for `--all`, `--analyze`, build discovery, and `--generate-readme`.
 Validating a saved build plan does not need an API key.
 
-## Usage
+## Generate everything in one command
+
+```sh
+readme-gen /path/to/c-or-cpp-project --all
+```
+
+This collects and analyzes source, discovers build instructions, and synthesizes a
+README and evidence report. Progress appears on stderr. By default it makes three
+OpenAI requests; analysis revisions and network retries may add requests and cost.
+Build commands are **not** executed unless you explicitly add `--validate-build`:
+
+```sh
+readme-gen /path/to/trusted-project --all --validate-build
+```
+
+Each run creates a new folder under `PROJECT/.readme-gen/` containing:
+
+```text
+claims.json
+build-plan.json
+build-result.json       # only with --validate-build
+README.md
+README.evidence.md
+```
+
+The command prints the exact folder and document paths. Existing project READMEs
+are preserved. The `.readme-gen` directory is excluded from source collection and
+build copies; add it to the target project's `.gitignore` if desired. Source links
+in evidence reports are relative to the original project, so keep that relationship
+when moving generated documents.
+
+Choose a new run folder or an explicit README destination with:
+
+```sh
+readme-gen /path/to/project --all --run-dir ./documentation-run
+readme-gen /path/to/project --all --output /path/to/project/README.generated.md
+```
+
+`--run-dir` must not already exist. Neither the README nor its companion evidence
+report is overwritten. API settings (`--model`, `--timeout`) and `--build-system`
+also work with `--all`; `--build-timeout` requires `--validate-build`.
+
+When validation is enabled, its status is supplied to README synthesis and the
+full local report is included in the evidence document. Raw build logs and local
+file/tool paths from that report are not sent to OpenAI. Missing tools, unsupported
+plans, timeouts, and failed commands still produce documentation, but the command
+returns exit code **1**. Passing only establishes that the listed commands exited
+successfully for that snapshot in the recorded environment. Build scripts can
+execute arbitrary code: validate only trusted projects.
+
+A later-stage failure retains completed JSON files. There is no automatic resume
+or cache reuse yet. To retry just README generation without repeating analysis and
+discovery, use the saved files:
+
+```sh
+readme-gen /path/to/project --generate-readme \
+  --claims /path/to/run/claims.json \
+  --build-plan /path/to/run/build-plan.json \
+  --output /path/to/project/README.generated.md
+```
+
+That individual mode rechecks the saved inputs, but does not load the saved build
+result; its build instructions remain unverified. Run `--all --validate-build`
+again to perform and incorporate a fresh validation. Changed inputs may require
+new analysis or discovery. Exit codes are 0 for completion, 1 for operational/build
+failure, 2 for invalid arguments, and 130 for interruption with Ctrl+C.
+
+## Install as a standalone command
+
+For everyday use without activating a virtual environment, install
+[pipx](https://pipx.pypa.io/stable/installation/) and run from this checkout:
+
+```sh
+pipx install .
+readme-gen --version
+readme-gen --help
+```
+
+`pipx` manages an isolated environment and exposes `readme-gen` on your PATH.
+This follows the [Python packaging guide for standalone CLI tools](https://packaging.python.org/en/latest/guides/installing-stand-alone-command-line-tools/).
+Set `OPENAI_API_KEY` in the shell where you run it. Compilers, Make, and CMake are
+external tools; installing this Python package does not install them.
+
+For development, the editable installation above (`pip install -e .`) picks up
+code changes immediately. `python -m readme_generator` and the compatibility
+launcher `python main.py` accept the same arguments as `readme-gen`. With no mode
+flag, all three retain the source-preview behavior.
+
+## Package and share
+
+`pyproject.toml` defines the package metadata, Python requirement, dependencies,
+and command entry point. Runtime dependencies have one source of truth there;
+`requirements.txt` remains a convenience shortcut for an editable installation.
+The Python modules live under `readme_generator/`; Python API imports now use that
+package prefix, for example `from readme_generator.pipeline import run_pipeline`.
+The version is defined in `readme_generator/__init__.py`.
+
+Build a wheel and source archive from this checkout:
+
+```sh
+python -m pip install -e '.[dev]'
+python -m build
+```
+
+The files appear in `dist/`. A recipient with Python and pipx can install the wheel:
+
+```sh
+pipx install /path/to/evidence_readme_generator-0.1.0-py3-none-any.whl
+```
+
+They still need an API key and internet access for OpenAI requests and dependency
+installation. The wheel packages the Python tool; it is not a standalone binary.
+There is no need to publish to PyPI to install locally or share a wheel. Before a
+public release, choose a license, confirm the distribution name is available, and
+add the appropriate author/repository metadata. No license or public release is
+implied by this checkout.
+
+## Individual stages
 
 Preview the collected source without making an API request:
 
 ```sh
-python main.py /path/to/c-or-cpp-project
+readme-gen /path/to/c-or-cpp-project
 ```
 
 Analyze the source and save candidate claims:
 
 ```sh
-python main.py /path/to/c-or-cpp-project --analyze --output claims.json
+readme-gen /path/to/c-or-cpp-project --analyze --output claims.json
 ```
 
 Discover a build plan, then synthesize documentation using both saved JSON files:
 
 ```sh
-python main.py /path/to/c-or-cpp-project --discover-build --output build-plan.json
-python main.py /path/to/c-or-cpp-project --generate-readme --claims claims.json --build-plan build-plan.json
+readme-gen /path/to/c-or-cpp-project --discover-build --output build-plan.json
+readme-gen /path/to/c-or-cpp-project --generate-readme --claims claims.json --build-plan build-plan.json
 ```
 
 This writes `README.md` and `README.evidence.md` inside the source project.
@@ -55,7 +174,7 @@ the selected model must support the Responses API and Structured Outputs.
 If analysis times out while waiting for a response, allow a longer wait:
 
 ```sh
-python main.py /path/to/c-or-cpp-project --analyze --timeout 300 --output claims.json
+readme-gen /path/to/c-or-cpp-project --analyze --timeout 300 --output claims.json
 ```
 
 The default timeout is 120 seconds per network operation, not a deadline for the
@@ -66,8 +185,8 @@ the timeout may help a slow response but cannot fix an unreachable service.
 
 ## API component
 
-`openai_api.analyze_source_files(files)` accepts the dictionaries returned by
-`preprocessing.collect_source_files()` and returns a `ProjectAnalysis` model:
+`readme_generator.openai_api.analyze_source_files(files)` accepts the dictionaries returned by
+`readme_generator.preprocessing.collect_source_files()` and returns a `ProjectAnalysis` model:
 
 - `claims`: categorized statements about description, functionality, command-line
   arguments, default values, function interfaces, and input/output behavior.
@@ -98,8 +217,8 @@ Automatic semantic verification is not implemented here.
 
 ## Document generation
 
-`document_generation.generate_documentation(project, claims_file, build_plan_file,
-output=None, *, model=None, client=None, timeout=120.0)` loads both saved inputs.
+`readme_generator.document_generation.generate_documentation(project, claims_file, build_plan_file,
+output=None, *, model=None, client=None, timeout=120.0, build_result=None)` loads both saved inputs.
 It rechecks every claim citation and validates the build plan's schema, source
 fingerprint, evidence locations, and supported command forms against the current
 project before contacting OpenAI. Missing or changed evidence, stale plans,
@@ -130,8 +249,11 @@ by that call are removed.
 
 The generated wording is not deterministic or automatically checked for semantic
 accuracy or command fidelity. Citation checks verify source locations and quotes,
-not the truth of the claims or synthesized examples. The generation step does not
-read build-result reports or prove build success. Review the README before
+not the truth of the claims or synthesized examples. The individual generation CLI does not read saved build-result reports. The
+pipeline passes its local result directly; Python callers can supply `build_result`.
+Supplied results are checked against the plan and hashes of selected current build
+inputs, and a reported success must include every passing command. This does not
+authenticate externally supplied reports or track external dependencies. Review the README before
 publishing. Invalid saved inputs must be corrected or regenerated; the citation
 revision loop remains part of source analysis only.
 
@@ -140,14 +262,14 @@ revision loop remains part of source analysis only.
 Ask OpenAI to discover or infer candidate build instructions without running them:
 
 ```sh
-python main.py /path/to/project --discover-build --output build-plan-api.json
+readme-gen /path/to/project --discover-build --output build-plan-api.json
 ```
 
 Validate those exact proposed instructions and save the results without a second
 API call:
 
 ```sh
-python main.py /path/to/project --validate-build --build-plan build-plan-api.json --build-timeout 120 --output build-result-api.json
+readme-gen /path/to/project --validate-build --build-plan build-plan-api.json --build-timeout 120 --output build-result-api.json
 ```
 
 Omit `--build-plan` to discover a new plan through the API and validate it in one
@@ -169,7 +291,7 @@ or inferred, cites supplied files, and lists assumptions. If it cannot propose a
 supported recipe, it returns `unsupported`, which is never treated as a successful
 build. A failed build is reported rather than silently replaced by another recipe.
 
-`build_discovery.discover_build_plan(project, system="auto")` uses the Responses
+`readme_generator.build_discovery.discover_build_plan(project, system="auto")` uses the Responses
 API with a strict structured-output schema. Evidence includes numbered C/C++
 source and header files, Makefiles, CMake configuration/presets, `.mk`/`.cmake`
 files, and selected Meson/Autotools configuration files. READMEs, `.env` files,
@@ -197,7 +319,7 @@ prove the explanation is semantically correct. Rejected paths and invalid ranges
 are reported with their values before any build commands run.
 
 Plans record `generated_by`, the model, and a fingerprint of the collected build
-inputs. `build_validation.validate_build` copies the project, loads or requests a
+inputs. `readme_generator.build_validation.validate_build` copies the project, loads or requests a
 plan, checks its schema, cited paths and line ranges, input fingerprint and command forms, then
 checks tool availability and executes the proposed argument lists without a shell.
 It does not select flags, change the commands, or trust an API assertion of success.
@@ -208,7 +330,7 @@ string evidence, must be regenerated with `--discover-build` and a new output
 filename. The loader does not guess source ranges or parse explanatory sentences
 as filenames. Existing plan files are not modified automatically.
 
-The supported command subset is checked in `build_command_checks.py`: compiler
+The supported command subset is checked in `readme_generator/build_command_checks.py`: compiler
 commands need an explicit output under `.readme-build`; CMake configure/build
 trees use that directory; Make uses `-B` to force recipes to run. Supported tools
 are `mkdir`, `make`, `cmake`, `cc`, `gcc`, `clang`, `c++`, `g++`, and `clang++`.
@@ -236,8 +358,9 @@ marks truncated logs. Temporary copies and compiled artifacts are removed after
 validation. Status distinguishes success, command failure, missing tools, launch
 errors, unsupported plans, and timeouts. Passing proves only that these commands exited successfully
 for this snapshot in this environment; it does not prove program correctness or
-portability. Build reports are separate from the claims JSON and are not yet
-automatically inserted into generated READMEs.
+portability. Build reports are separate from the claims JSON. The one-command pipeline passes
+the result summary into README synthesis and retains the full report in the
+evidence document; standalone validation only saves the report.
 
 API references: [Python quickstart](https://developers.openai.com/api/docs/quickstart),
 [Structured Outputs](https://developers.openai.com/api/docs/guides/structured-outputs).
@@ -251,7 +374,9 @@ python -m unittest discover -s tests -v
 API tests use a mocked HTTP transport with the real SDK, including build-plan
 discovery and README synthesis; no API key or paid requests are needed. README
 tests cover both inputs, stale evidence, CLI options, API failures, client cleanup,
-and output preservation. Validator tests execute explicit
+and output preservation. Pipeline tests exercise all stages through mocked HTTP,
+result propagation, source changes, failure recovery, CLI conflicts, and opt-in
+local builds. Validator tests execute explicit
 model-output fixtures against temporary C/C++ and Make projects when local tools
 are installed. They cover saved-plan reuse, changed inputs, failure, timeout,
 missing tools, and output capture. CMake failure handling is mocked; installing

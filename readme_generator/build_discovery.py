@@ -13,9 +13,9 @@ from typing import Literal
 from openai import APIError, APITimeoutError, OpenAI, OpenAIError
 from pydantic import Field, ValidationError, create_model
 
-from build_command_checks import check_build_commands
-from openai_api import AnalysisError, DEFAULT_MODEL, MAX_SOURCE_CHARACTERS, StructuredModel
-from preprocessing import EXCLUDED_DIRECTORIES, SOURCE_EXTENSIONS, preprocess_file
+from .build_command_checks import check_build_commands
+from .openai_api import AnalysisError, DEFAULT_MODEL, MAX_SOURCE_CHARACTERS, StructuredModel
+from .preprocessing import EXCLUDED_DIRECTORIES, SOURCE_EXTENSIONS, preprocess_file
 
 BUILD_DIRECTORY = ".readme-build"
 BUILD_PLAN_VERSION = 3

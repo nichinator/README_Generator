@@ -1,0 +1,32 @@
+[build-system]
+requires = ["setuptools>=65", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "evidence-readme-generator"
+dynamic = ["version"]
+description = "Generate evidence-backed READMEs for small C and C++ projects"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+    "openai>=2.54.0,<3",
+    "pydantic>=2.11.4,<3",
+]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Environment :: Console",
+    "Programming Language :: Python :: 3",
+    "Topic :: Software Development :: Documentation",
+]
+
+[project.optional-dependencies]
+dev = ["build>=1.2,<2"]
+
+[project.scripts]
+readme-gen = "readme_generator.cli:main"
+
+[tool.setuptools]
+packages = ["readme_generator"]
+
+[tool.setuptools.dynamic]
+version = {attr = "readme_generator.__version__"}

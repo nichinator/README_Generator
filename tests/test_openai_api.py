@@ -11,9 +11,9 @@ from unittest.mock import patch
 import httpx
 from openai import OpenAI
 
-import main
-from openai_api import AnalysisError, ProjectAnalysis, analyze_source_files
-from preprocessing import collect_source_files
+from readme_generator import cli as main
+from readme_generator.openai_api import AnalysisError, ProjectAnalysis, analyze_source_files
+from readme_generator.preprocessing import collect_source_files
 
 
 FILES = [{"path": "src/main.c", "content": "1: int main(void) {\n2:     return 0;\n3: }"}]
@@ -87,7 +87,7 @@ class AnalysisTests(unittest.TestCase):
         evidence[0]["quote"] = "int main() {"
         evidence.append(dict(evidence[0], path="missing.c"))
         evidence.append(dict(evidence[0], end_line=99))
-        with self.assertLogs("openai_api", level="WARNING") as logs:
+        with self.assertLogs("readme_generator.openai_api", level="WARNING") as logs:
             result = self.run_response([response_body(invalid), response_body()])
         self.assertEqual(result.model_dump(), CLAIMS)
         self.assertEqual(len(self.requests), 2)
@@ -220,7 +220,7 @@ class AnalysisTests(unittest.TestCase):
             args = ["main.py", directory, "--analyze", "--timeout", "300"]
             with patch("sys.argv", args), contextlib.redirect_stdout(io.StringIO()), \
                     contextlib.redirect_stderr(io.StringIO()), \
-                    patch("openai_api.analyze_source_files",
+                    patch("readme_generator.openai_api.analyze_source_files",
                           return_value=ProjectAnalysis.model_validate(CLAIMS)) as analyze:
                 main.main()
                 analyze.assert_called_once_with(collect_source_files(project), model=None, timeout=300)
@@ -232,7 +232,7 @@ class AnalysisTests(unittest.TestCase):
             output = project / "claims.json"
             args = ["main.py", directory, "--analyze", "--output", str(output)]
             with patch("sys.argv", args), contextlib.redirect_stderr(io.StringIO()):
-                with patch("openai_api.analyze_source_files",
+                with patch("readme_generator.openai_api.analyze_source_files",
                            return_value=ProjectAnalysis.model_validate(CLAIMS)) as analyze:
                     main.main()
                     analyze.assert_called_once_with(collect_source_files(project), model=None)

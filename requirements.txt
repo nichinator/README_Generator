@@ -1,2 +1,2 @@
-openai>=2.54.0,<3
-pydantic>=2.11.4,<3
+# Install the project and its dependencies declared in pyproject.toml.
+-e .

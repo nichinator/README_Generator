@@ -11,10 +11,10 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from build_discovery import (BUILD_DIRECTORY, BuildEvidence, BuildPlan, BuildStep, build_input_digest,
+from readme_generator.build_discovery import (BUILD_DIRECTORY, BuildEvidence, BuildPlan, BuildStep, build_input_digest,
                              collect_build_files, load_build_plan)
-from build_validation import MAX_LOG_BYTES, _run_step, validate_build
-import main
+from readme_generator.build_validation import MAX_LOG_BYTES, _run_step, validate_build
+from readme_generator import cli as main
 
 
 class BuildTests(unittest.TestCase):
@@ -98,7 +98,7 @@ class BuildTests(unittest.TestCase):
         saved = self.root / "plan.json"
         saved.write_text(json.dumps(plan.to_dict()))
         with patch.dict(os.environ, {"OPENAI_API_KEY": ""}), \
-                patch("build_validation.discover_build_plan", side_effect=AssertionError("Unexpected API call")):
+                patch("readme_generator.build_validation.discover_build_plan", side_effect=AssertionError("Unexpected API call")):
             report = validate_build(self.project, plan=load_build_plan(saved))
         self.assertTrue(report["success"], report["steps"])
         self.assertIn("cc main.c", report["steps"][0]["output"])
@@ -106,7 +106,7 @@ class BuildTests(unittest.TestCase):
 
     def test_missing_tool_is_reported_without_recipe_fallback(self):
         self.write("CMakeLists.txt", "project(example C)\n")
-        with patch("build_validation.shutil.which", return_value=None):
+        with patch("readme_generator.build_validation.shutil.which", return_value=None):
             report = validate_build(self.project, plan=self.cmake_plan())
         self.assertEqual(report["status"], "missing_tools")
         self.assertEqual(report["missing_tools"], ["cmake"])
@@ -114,11 +114,11 @@ class BuildTests(unittest.TestCase):
 
     def test_without_saved_plan_discovery_uses_snapshot_and_api_options(self):
         self.write("CMakeLists.txt", "project(example C)\n")
-        from build_validation import StepResult
+        from readme_generator.build_validation import StepResult
         failure = StepResult("Configure", ["cmake"], "failed", 1, 0.1, "missing dependency")
-        with patch("build_validation.discover_build_plan", return_value=self.cmake_plan()) as discover, \
-                patch("build_validation.shutil.which", return_value="/fake/cmake"), \
-                patch("build_validation._run_step", return_value=failure) as run:
+        with patch("readme_generator.build_validation.discover_build_plan", return_value=self.cmake_plan()) as discover, \
+                patch("readme_generator.build_validation.shutil.which", return_value="/fake/cmake"), \
+                patch("readme_generator.build_validation._run_step", return_value=failure) as run:
             report = validate_build(self.project, model="chosen-model", api_timeout=30)
         self.assertNotEqual(discover.call_args.args[0], self.project)
         self.assertEqual(discover.call_args.kwargs, {"model": "chosen-model", "timeout": 30})
@@ -129,7 +129,7 @@ class BuildTests(unittest.TestCase):
         self.write("main.c", "int main(void) { return 0; }\n")
         plan = self.compiler_plan(["main.c"])
         self.write("main.c", "int main(void) { return 1; }\n")
-        with patch("build_validation._run_step") as run, self.assertRaisesRegex(ValueError, "inputs changed"):
+        with patch("readme_generator.build_validation._run_step") as run, self.assertRaisesRegex(ValueError, "inputs changed"):
             validate_build(self.project, plan=plan)
         run.assert_not_called()
 
@@ -140,7 +140,7 @@ class BuildTests(unittest.TestCase):
                                  ({"path": "missing.c", "end_line": 1}, "Rejected evidence paths")):
             for key, value in change.items():
                 setattr(plan.evidence[0], key, value)
-            with self.subTest(change=change), patch("build_validation._run_step") as run, \
+            with self.subTest(change=change), patch("readme_generator.build_validation._run_step") as run, \
                     self.assertRaisesRegex(ValueError, expected):
                 validate_build(self.project, plan=plan)
             run.assert_not_called()
@@ -148,7 +148,7 @@ class BuildTests(unittest.TestCase):
     def test_unsupported_model_plan_never_reports_success(self):
         self.write("meson.build", "project('example', 'c')\n")
         plan = self.plan("unsupported", ["meson.build"], [])
-        with patch("build_validation._run_step") as run:
+        with patch("readme_generator.build_validation._run_step") as run:
             report = validate_build(self.project, plan=plan)
         self.assertEqual(report["status"], "unsupported")
         self.assertFalse(report["success"])
@@ -174,7 +174,7 @@ class BuildTests(unittest.TestCase):
         self.write("CMakeLists.txt", "project(example C)\n")
         (self.project / "outside").symlink_to(self.root)
         self.write(f"{BUILD_DIRECTORY}/cache.txt", "old build")
-        with patch("build_validation.shutil.which", return_value=None):
+        with patch("readme_generator.build_validation.shutil.which", return_value=None):
             report = validate_build(self.project, plan=self.cmake_plan())
         self.assertEqual(report["skipped_paths"], [BUILD_DIRECTORY, "outside"])
 
@@ -188,7 +188,7 @@ class BuildTests(unittest.TestCase):
         saved, output = self.root / "plan.json", self.root / "result.json"
         saved.write_text(json.dumps(self.cmake_plan().to_dict()))
         args = ["main.py", str(self.project), "--validate-build", "--build-plan", str(saved), "-o", str(output)]
-        with patch("sys.argv", args), patch("build_validation.shutil.which", return_value=None), \
+        with patch("sys.argv", args), patch("readme_generator.build_validation.shutil.which", return_value=None), \
                 contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as raised:
             main.main()
         self.assertEqual(raised.exception.code, 1)

@@ -2,7 +2,7 @@ import os
 from pathlib import Path
 
 SOURCE_EXTENSIONS = {".c", ".cpp", ".cc", ".cxx", ".h", ".hpp", ".hh", ".hxx"}
-EXCLUDED_DIRECTORIES = {".git", ".svn", ".hg", "build", ".readme-build", "cmake-build-debug",
+EXCLUDED_DIRECTORIES = {".git", ".svn", ".hg", "build", ".readme-build", ".readme-gen", "cmake-build-debug",
                         "cmake-build-release", ".venv", "__pycache__", "node_modules"}
 
 

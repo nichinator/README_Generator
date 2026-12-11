@@ -14,8 +14,8 @@ import subprocess
 import tempfile
 import time
 
-from build_discovery import BuildPlan, check_build_plan, collect_build_files, discover_build_plan
-from preprocessing import EXCLUDED_DIRECTORIES
+from .build_discovery import BuildPlan, check_build_plan, collect_build_files, discover_build_plan
+from .preprocessing import EXCLUDED_DIRECTORIES
 
 MAX_LOG_BYTES = 64 * 1024
 

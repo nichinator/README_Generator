@@ -11,9 +11,9 @@ from unittest.mock import patch
 import httpx
 from openai import OpenAI
 
-from build_discovery import collect_build_files, discover_build_plan, load_build_plan
-from openai_api import AnalysisError
-import main
+from readme_generator.build_discovery import collect_build_files, discover_build_plan, load_build_plan
+from readme_generator.openai_api import AnalysisError
+from readme_generator import cli as main
 
 
 MAKE_PLAN = {
@@ -243,7 +243,7 @@ class APIDiscoveryTests(unittest.TestCase):
         output = self.project / "plan.json"
         args = ["main.py", str(self.project), "--discover-build", "--model", "chosen-model",
                 "--timeout", "30", "-o", str(output)]
-        with patch("sys.argv", args), patch("build_discovery.discover_build_plan", return_value=plan) as discover:
+        with patch("sys.argv", args), patch("readme_generator.build_discovery.discover_build_plan", return_value=plan) as discover:
             main.main()
             discover.assert_called_once_with(self.project, "auto", model="chosen-model", timeout=30)
         self.assertEqual(json.loads(output.read_text())["generated_by"], "openai")
