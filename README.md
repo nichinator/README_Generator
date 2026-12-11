@@ -153,15 +153,35 @@ can be recognized from their configuration, but the executor currently supports
 only Make, CMake, and direct compiler recipes. Input is capped at 200,000 JSON
 characters without truncation. API failures do not trigger a local fallback.
 
+Each returned evidence reference is a structured object, for example:
+
+```json
+{
+  "path": "main.c",
+  "start_line": 143,
+  "end_line": 143,
+  "reason": "Defines the program entry point."
+}
+```
+
+The API schema restricts `path` to the exact filenames supplied in that request.
+Explanations belong in `reason`, and separate source ranges use separate objects.
+Local checks verify that the path exists in the supplied evidence, the inclusive
+1-based line range is valid, and the explanation is nonblank. These checks do not
+prove the explanation is semantically correct. Rejected paths and invalid ranges
+are reported with their values before any build commands run.
+
 Plans record `generated_by`, the model, and a fingerprint of the collected build
 inputs. `build_validation.validate_build` copies the project, loads or requests a
-plan, checks its schema, cited paths, input fingerprint and command forms, then
+plan, checks its schema, cited paths and line ranges, input fingerprint and command forms, then
 checks tool availability and executes the proposed argument lists without a shell.
 It does not select flags, change the commands, or trust an API assertion of success.
 Saved plans are rejected if collected inputs have changed. This fingerprint does
 not track external dependencies or files outside the selected evidence set.
-Older plans from local heuristic discovery must be regenerated with
-`--discover-build`; the example filenames above avoid overwriting those artifacts.
+Build plans now use schema version 3. Older plans, including version 2 plans with
+string evidence, must be regenerated with `--discover-build` and a new output
+filename. The loader does not guess source ranges or parse explanatory sentences
+as filenames. Existing plan files are not modified automatically.
 
 The supported command subset is checked in `build_command_checks.py`: compiler
 commands need an explicit output under `.readme-build`; CMake configure/build

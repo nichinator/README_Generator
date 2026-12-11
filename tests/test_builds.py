@@ -11,7 +11,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from build_discovery import (BUILD_DIRECTORY, BuildPlan, BuildStep, build_input_digest,
+from build_discovery import (BUILD_DIRECTORY, BuildEvidence, BuildPlan, BuildStep, build_input_digest,
                              collect_build_files, load_build_plan)
 from build_validation import MAX_LOG_BYTES, _run_step, validate_build
 import main
@@ -33,7 +33,8 @@ class BuildTests(unittest.TestCase):
 
     def plan(self, system, evidence, commands):
         return BuildPlan(system, "inferred" if system == "compiler" else "discovered",
-                         evidence, [], [BuildStep(f"Step {n}", argv) for n, argv in enumerate(commands)],
+                         [BuildEvidence(path, 1, 1, "Supports this test build.") for path in evidence],
+                         [], [BuildStep(f"Step {n}", argv) for n, argv in enumerate(commands)],
                          build_input_digest(collect_build_files(self.project)), "test-model")
 
     def compiler_plan(self, files, cpp=False):
@@ -131,6 +132,18 @@ class BuildTests(unittest.TestCase):
         with patch("build_validation._run_step") as run, self.assertRaisesRegex(ValueError, "inputs changed"):
             validate_build(self.project, plan=plan)
         run.assert_not_called()
+
+    def test_saved_plan_evidence_is_checked_before_any_command(self):
+        self.write("main.c", "int main(void) { return 0; }\n")
+        plan = self.compiler_plan(["main.c"])
+        for change, expected in (({"end_line": 2}, "invalid line range"),
+                                 ({"path": "missing.c", "end_line": 1}, "Rejected evidence paths")):
+            for key, value in change.items():
+                setattr(plan.evidence[0], key, value)
+            with self.subTest(change=change), patch("build_validation._run_step") as run, \
+                    self.assertRaisesRegex(ValueError, expected):
+                validate_build(self.project, plan=plan)
+            run.assert_not_called()
 
     def test_unsupported_model_plan_never_reports_success(self):
         self.write("meson.build", "project('example', 'c')\n")

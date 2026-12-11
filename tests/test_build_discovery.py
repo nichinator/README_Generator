@@ -17,7 +17,9 @@ import main
 
 
 MAKE_PLAN = {
-    "system": "make", "origin": "discovered", "evidence": ["Makefile"],
+    "system": "make", "origin": "discovered",
+    "evidence": [{"path": "Makefile", "start_line": 1, "end_line": 2,
+                  "reason": "Defines the app target and its compiler command."}],
     "assumptions": ["The app target builds the program."],
     "steps": [{"description": "Build app target", "argv": ["make", "-B", "-f", "Makefile", "app"]}],
 }
@@ -73,6 +75,10 @@ class APIDiscoveryTests(unittest.TestCase):
         self.assertEqual(request.extensions["timeout"]["read"], 25)
         self.assertFalse(payload["store"])
         self.assertTrue(payload["text"]["format"]["strict"])
+        evidence_schema = payload["text"]["format"]["schema"]["$defs"]["ProjectBuildEvidence"]
+        self.assertEqual(set(evidence_schema["required"]), {"path", "start_line", "end_line", "reason"})
+        self.assertEqual(set(evidence_schema["properties"]["path"]["enum"]),
+                         {"Makefile", "main.c", "CMakeLists.txt"})
         files = {source["path"]: source["content"] for source in json.loads(payload["input"])["files"]}
         self.assertEqual(files["main.c"], "1: int main(void) { return 0; }")
         self.assertIn("CMakeLists.txt", files)
@@ -80,7 +86,9 @@ class APIDiscoveryTests(unittest.TestCase):
 
     def test_inferred_units_and_standard_come_from_api_not_local_defaults(self):
         (self.project / "test.c").write_text("int main(void) { return 1; }\n")
-        data = {"system": "compiler", "origin": "inferred", "evidence": ["main.c"],
+        data = {"system": "compiler", "origin": "inferred",
+                "evidence": [{"path": "main.c", "start_line": 1, "end_line": 1,
+                              "reason": "Defines the app entry point."}],
                 "assumptions": ["C99 is sufficient; test.c is a separate executable."],
                 "steps": [
                     {"description": "Prepare", "argv": ["mkdir", "-p", ".readme-build"]},
@@ -135,9 +143,17 @@ class APIDiscoveryTests(unittest.TestCase):
 
     def test_rejects_unprovided_evidence_and_ignoring_requested_system(self):
         invalid = copy.deepcopy(MAKE_PLAN)
-        invalid["evidence"] = ["imaginary.c"]
-        with self.assertRaisesRegex(AnalysisError, "not supplied"):
+        invalid["evidence"] = [
+            {"path": path, "start_line": 1, "end_line": 1, "reason": "Supports this build."}
+            for path in ("Makefile", "imaginary.c", "./main.c", "imaginary.c", "main.c ")
+        ]
+        with self.assertRaisesRegex(AnalysisError, "not supplied") as raised:
             self.discover(response_body(invalid))
+        self.assertEqual(
+            str(raised.exception),
+            "Invalid API build plan: Build plan cites paths that were not supplied to the API.\n"
+            "Rejected evidence paths:\n- './main.c'\n- 'imaginary.c'\n- 'main.c '",
+        )
         with self.assertRaisesRegex(AnalysisError, "requested build system"):
             self.discover(system="cmake")
 
@@ -170,7 +186,56 @@ class APIDiscoveryTests(unittest.TestCase):
         saved.write_text(json.dumps(data))
         self.assertEqual(load_build_plan(saved), plan)
         saved.write_text(json.dumps({"system": "make", "steps": []}))
-        with self.assertRaisesRegex(ValueError, "version 2"):
+        with self.assertRaisesRegex(ValueError, "version 3"):
+            load_build_plan(saved)
+
+    def test_explanations_and_multiple_source_ranges_are_not_treated_as_paths(self):
+        lines = ["/* source */"] * 143
+        lines[38] = "for (int i = 0; i < 10; i++) {}"
+        lines[86] = "return isfinite(value);"
+        lines[142] = "int main(void) { return 0; }"
+        (self.project / "main.c").write_text("\n".join(lines) + "\n")
+        data = copy.deepcopy(MAKE_PLAN)
+        data["evidence"] = [
+            {"path": "main.c", "start_line": 143, "end_line": 143,
+             "reason": "main.c:143 defines the program entry point."},
+            {"path": "main.c", "start_line": 39, "end_line": 39,
+             "reason": "Uses a C99-style loop declaration."},
+            {"path": "main.c", "start_line": 87, "end_line": 87,
+             "reason": "Uses isfinite."},
+        ]
+        plan = self.discover(response_body(data))
+        self.assertEqual(plan.to_dict()["evidence"], data["evidence"])
+        self.assertEqual(plan.to_dict()["schema_version"], 3)
+
+    def test_invalid_line_ranges_and_blank_explanations_are_rejected(self):
+        for changes in ({"start_line": 2, "end_line": 1}, {"end_line": 3},
+                        {"start_line": 0}, {"reason": "   "}):
+            data = copy.deepcopy(MAKE_PLAN)
+            data["evidence"][0].update(changes)
+            with self.subTest(changes=changes), self.assertRaises(AnalysisError):
+                self.discover(response_body(data))
+
+    def test_old_sentence_evidence_is_rejected_as_wrong_structure(self):
+        data = copy.deepcopy(MAKE_PLAN)
+        data["evidence"] = ["main.c:143 defines the program entry point."]
+        with self.assertRaises(AnalysisError) as raised:
+            self.discover(response_body(data))
+        self.assertNotIn("Rejected evidence paths", str(raised.exception))
+
+    def test_single_supplied_file_is_constrained_and_valid(self):
+        (self.project / "main.c").unlink()
+        plan = self.discover()
+        self.assertEqual(plan.evidence[0].path, "Makefile")
+        schema = json.loads(self.requests[0].content)["text"]["format"]["schema"]
+        self.assertEqual(schema["$defs"]["ProjectBuildEvidence"]["properties"]["path"]["const"], "Makefile")
+
+    def test_version_two_plan_requires_regeneration_without_guessing_ranges(self):
+        plan = self.discover().to_dict()
+        plan.update(schema_version=2, evidence=["Makefile"])
+        saved = self.project / "old-plan.json"
+        saved.write_text(json.dumps(plan))
+        with self.assertRaisesRegex(ValueError, "regenerate older plans"):
             load_build_plan(saved)
 
     def test_cli_passes_api_options_and_does_not_overwrite_plan(self):
