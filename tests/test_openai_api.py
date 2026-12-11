@@ -40,7 +40,7 @@ def response_body(data=CLAIMS):
 
 
 class AnalysisTests(unittest.TestCase):
-    def run_response(self, body, *, status=200, files=None, model="test-model"):
+    def run_response(self, body, *, status=200, files=None, model="test-model", timeout=120.0):
         self.requests = []
 
         def handle(request):
@@ -51,7 +51,7 @@ class AnalysisTests(unittest.TestCase):
                     max_retries=0,
                     http_client=httpx.Client(transport=httpx.MockTransport(handle))) as client:
             result = analyze_source_files(FILES if files is None else files,
-                                          client=client, model=model)
+                                          client=client, model=model, timeout=timeout)
             self.assertFalse(client.is_closed())
             return result
 
@@ -116,6 +116,44 @@ class AnalysisTests(unittest.TestCase):
         with patch.dict(os.environ, {"OPENAI_MODEL": "chosen-model"}):
             self.run_response(response_body(), model=None)
         self.assertEqual(json.loads(self.requests[0].content)["model"], "chosen-model")
+
+    def test_timeout_reaches_http_transport(self):
+        self.run_response(response_body(), timeout=300)
+        self.assertEqual(self.requests[0].extensions["timeout"]["read"], 300)
+
+    def test_timeout_messages_identify_phase_without_leaking_details(self):
+        for exception, expected in ((httpx.ReadTimeout, "waiting for response data"),
+                                    (httpx.ConnectTimeout, "connecting to OpenAI")):
+            def handle(request):
+                raise exception("private request details", request=request)
+
+            with self.subTest(exception=exception), OpenAI(
+                api_key="test-key", max_retries=0,
+                http_client=httpx.Client(transport=httpx.MockTransport(handle)),
+            ) as client:
+                with self.assertRaises(AnalysisError) as raised:
+                    analyze_source_files(FILES, client=client, timeout=300)
+                message = str(raised.exception)
+                self.assertIn(expected, message)
+                self.assertIn("300 seconds", message)
+                self.assertNotIn("private request details", message)
+
+    def test_invalid_timeout_is_rejected_before_network(self):
+        for timeout in (0, -1, float("nan"), float("inf")):
+            with self.subTest(timeout=timeout), self.assertRaises(ValueError):
+                analyze_source_files(FILES, timeout=timeout)
+
+    def test_cli_passes_timeout(self):
+        with tempfile.TemporaryDirectory() as directory:
+            project = Path(directory)
+            (project / "main.c").write_text("int main(void) { return 0; }\n")
+            args = ["main.py", directory, "--analyze", "--timeout", "300"]
+            with patch("sys.argv", args), contextlib.redirect_stdout(io.StringIO()), \
+                    contextlib.redirect_stderr(io.StringIO()), \
+                    patch("openai_api.analyze_source_files",
+                          return_value=ProjectAnalysis.model_validate(CLAIMS)) as analyze:
+                main.main()
+                analyze.assert_called_once_with(collect_source_files(project), model=None, timeout=300)
 
     def test_cli_writes_json_and_refuses_overwrite(self):
         with tempfile.TemporaryDirectory() as directory:

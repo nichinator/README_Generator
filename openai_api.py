@@ -1,10 +1,11 @@
 """Extract source-backed documentation claims using the OpenAI Responses API."""
 
 import json
+import math
 import os
 from typing import Literal
 
-from openai import APIError, OpenAI, OpenAIError
+from openai import APIError, APITimeoutError, OpenAI, OpenAIError
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 DEFAULT_MODEL = "gpt-6.1-terra"
@@ -78,18 +79,26 @@ def validate_evidence(analysis: ProjectAnalysis, files: list[dict]) -> None:
                 raise AnalysisError(f"Invalid evidence line range in {evidence.path}")
             expected = "\n".join(lines[evidence.start_line - 1:evidence.end_line])
             if evidence.quote != expected:
-                raise AnalysisError(f"Evidence quote does not match {evidence.path}")
-
+                raise AnalysisError(
+                    f"Evidence mismatch in {evidence.path}:"
+                    f"{evidence.start_line}-{evidence.end_line}\n"
+                    f"Claim: {claim.statement}\n"
+                    f"Actual source: {expected!r}\n"
+                    f"Model quote:   {evidence.quote!r}"
+                )
 
 def analyze_source_files(
     files: list[dict], *, model: str | None = None,
-    client: OpenAI | None = None,
+    client: OpenAI | None = None, timeout: float = 120.0,
 ) -> ProjectAnalysis:
     """Analyze collect_source_files() output; an injected client is caller-owned.
 
     Sends source code to OpenAI. Does not write files, run code, or produce a
     validated README. Oversized projects are rejected rather than truncated.
+    Timeout applies to individual network operations, not the total runtime.
     """
+    if not math.isfinite(timeout) or timeout <= 0:
+        raise ValueError("Timeout must be a finite number greater than zero.")
     if not files:
         raise ValueError("No source files to analyze.")
     if len({source["path"] for source in files}) != len(files):
@@ -105,7 +114,7 @@ def analyze_source_files(
     if owns_client:
         if not os.getenv("OPENAI_API_KEY", "").strip():
             raise AnalysisError("Set OPENAI_API_KEY before requesting source analysis.")
-        client = OpenAI(timeout=120.0, max_retries=2)
+        client = OpenAI(timeout=timeout, max_retries=2)
 
     try:
         response = client.responses.parse(
@@ -115,6 +124,7 @@ def analyze_source_files(
             text_format=ProjectAnalysis,
             max_output_tokens=16_000,
             store=False,
+            timeout=timeout,
         )
         if response.status != "completed":
             raise AnalysisError(
@@ -129,6 +139,25 @@ def analyze_source_files(
             raise AnalysisError("The API returned no structured documentation claims.")
         validate_evidence(analysis, files)
         return analysis
+    except APITimeoutError as error:
+        phase = type(error.__cause__).__name__
+        if phase == "ConnectTimeout":
+            detail = "while connecting to OpenAI"
+            advice = "Check your network, proxy, or VPN connection and retry."
+        elif phase == "ReadTimeout":
+            detail = "while waiting for response data"
+            advice = (
+                "Try a larger --timeout value (for example, --timeout 300) "
+                "or a smaller project; also check your network connection."
+            )
+        else:
+            detail = "during a network operation"
+            advice = "Check your connection or retry with a larger --timeout value."
+        raise AnalysisError(
+            f"OpenAI request timed out {detail} "
+            f"(configured timeout: {timeout:g} seconds per network operation). "
+            f"{advice} This error does not establish that the API key is invalid."
+        ) from error
     except APIError as error:
         # Do not print raw API bodies, which may contain submitted source text.
         status = getattr(error, "status_code", None)
