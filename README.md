@@ -34,6 +34,18 @@ output files are never overwritten. Omit `--output` to print JSON to stdout.
 Set `OPENAI_MODEL` or pass `--model` to override the default `gpt-6.1-terra`;
 the selected model must support the Responses API and Structured Outputs.
 
+If analysis times out while waiting for a response, allow a longer wait:
+
+```sh
+python main.py /path/to/c-or-cpp-project --analyze --timeout 300 --output claims.json
+```
+
+The default timeout is 120 seconds per network operation, not a deadline for the
+whole analysis. Automatic retries can extend the total wait. A timeout alone does
+not indicate an invalid API key: slow generation or a network problem can cause
+it. Connection timeouts call for checking your network, VPN, or proxy; increasing
+the timeout may help a slow response but cannot fix an unreachable service.
+
 ## API component
 
 `openai_api.analyze_source_files(files)` accepts the dictionaries returned by
@@ -45,7 +57,7 @@ the selected model must support the Responses API and Structured Outputs.
   `end_line`, and an exact source `quote` without the line-number prefixes.
 - `unknowns`: information that cannot be established from the supplied source.
 
-The API uses a Pydantic schema, a 120-second request timeout, up to two SDK retries
+The API uses a Pydantic schema, a configurable network timeout, up to two SDK retries
 for transient failures, and a 16,000-token output limit. It rejects incomplete,
 refused, or invalid responses. The JSON source payload is limited to 200,000
 characters for this small-project prototype; this is not an exact token count.
