@@ -1,4 +1,5 @@
 import argparse
+import json
 import math
 import sys
 from pathlib import Path
@@ -8,23 +9,86 @@ from preprocessing import collect_source_files
 
 def main():
     parser = argparse.ArgumentParser(
-        description="Collect C/C++ source files and optionally analyze them with OpenAI."
+        description="Collect C/C++ source, analyze it with OpenAI, or generate Markdown from saved claims."
     )
     parser.add_argument("project", type=Path, help="Path to the project directory")
-    parser.add_argument("--analyze", action="store_true",
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--analyze", action="store_true",
                         help="Send source code to OpenAI and return structured claims as JSON")
+    mode.add_argument("--generate-readme", action="store_true",
+                      help="Generate a README and evidence report from saved claims without API calls")
+    mode.add_argument("--discover-build", action="store_true",
+                      help="Discover or infer build commands without executing them")
+    mode.add_argument("--validate-build", action="store_true",
+                      help="Execute build commands in a temporary copy (trusted projects only)")
+    parser.add_argument("--build-system", choices=("auto", "cmake", "make", "compiler"),
+                        help="Build system selection (default: auto)")
+    parser.add_argument("--build-timeout", type=float,
+                        help="Total command execution timeout for --validate-build (default: 120 seconds)")
+    parser.add_argument("--claims", type=Path, help="Analysis JSON file (requires --generate-readme)")
     parser.add_argument("--model", help="OpenAI model (defaults to OPENAI_MODEL or gpt-6.1-terra)")
     parser.add_argument("--timeout", type=float,
                         help="Network timeout in seconds for analysis (default: 120; retries add time)")
     parser.add_argument("-o", "--output", type=Path,
-                        help="Save analysis JSON to a new file instead of stdout")
+                        help="New JSON report or README path (README default: PROJECT/README.generated.md)")
     args = parser.parse_args()
-    if (args.model or args.output or args.timeout is not None) and not args.analyze:
-        parser.error("--model, --output, and --timeout require --analyze")
+    if (args.model or args.timeout is not None) and not args.analyze:
+        parser.error("--model and --timeout require --analyze")
+    build_mode = args.discover_build or args.validate_build
+    if args.output and not (args.analyze or args.generate_readme or build_mode):
+        parser.error("--output requires an analysis, documentation, or build mode")
+    if args.build_system and not build_mode:
+        parser.error("--build-system requires --discover-build or --validate-build")
+    if args.build_timeout is not None and not args.validate_build:
+        parser.error("--build-timeout requires --validate-build")
+    if args.build_timeout is not None and (not math.isfinite(args.build_timeout) or args.build_timeout <= 0):
+        parser.error("--build-timeout must be a finite number greater than zero")
+    if args.claims and not args.generate_readme:
+        parser.error("--claims requires --generate-readme")
+    if args.generate_readme and not args.claims:
+        parser.error("--generate-readme requires --claims")
     if args.timeout is not None and (not math.isfinite(args.timeout) or args.timeout <= 0):
         parser.error("--timeout must be a finite number greater than zero")
     if args.output and args.output.exists():
         parser.error(f"Output already exists: {args.output}")
+
+    if build_mode:
+        from build_discovery import discover_build_plan
+        from build_validation import validate_build
+        try:
+            system = args.build_system or "auto"
+            if args.validate_build:
+                result = validate_build(args.project, system=system,
+                                        timeout=args.build_timeout if args.build_timeout is not None else 120.0)
+            else:
+                result = discover_build_plan(args.project, system).to_dict()
+            encoded = json.dumps(result, indent=2, ensure_ascii=False) + "\n"
+            if args.output:
+                with args.output.open("x", encoding="utf-8") as output:
+                    output.write(encoded)
+            else:
+                print(encoded, end="")
+        except (OSError, UnicodeError, ValueError) as error:
+            parser.exit(1, f"Error: {error}\n")
+        if args.validate_build:
+            print(f"Build validation: {result['status']}. "
+                  f"Completed {len(result['steps'])} command(s).", file=sys.stderr)
+            if not result["success"]:
+                parser.exit(1)
+        return
+
+    if args.generate_readme:
+        try:
+            from document_generation import generate_documentation
+            from openai_api import AnalysisError
+        except ImportError:
+            parser.exit(1, "Error: install dependencies with pip install -r requirements.txt\n")
+        try:
+            readme, report = generate_documentation(args.project, args.claims, args.output)
+        except (AnalysisError, OSError, UnicodeError, ValueError) as error:
+            parser.exit(1, f"Error: {error}\n")
+        print(f"README: {readme}\nEvidence report: {report}", file=sys.stderr)
+        return
 
     try:
         files = collect_source_files(args.project)
