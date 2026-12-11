@@ -1,4 +1,5 @@
 import argparse
+import math
 import sys
 from pathlib import Path
 
@@ -13,11 +14,15 @@ def main():
     parser.add_argument("--analyze", action="store_true",
                         help="Send source code to OpenAI and return structured claims as JSON")
     parser.add_argument("--model", help="OpenAI model (defaults to OPENAI_MODEL or gpt-6.1-terra)")
+    parser.add_argument("--timeout", type=float,
+                        help="Network timeout in seconds for analysis (default: 120; retries add time)")
     parser.add_argument("-o", "--output", type=Path,
                         help="Save analysis JSON to a new file instead of stdout")
     args = parser.parse_args()
-    if (args.model or args.output) and not args.analyze:
-        parser.error("--model and --output require --analyze")
+    if (args.model or args.output or args.timeout is not None) and not args.analyze:
+        parser.error("--model, --output, and --timeout require --analyze")
+    if args.timeout is not None and (not math.isfinite(args.timeout) or args.timeout <= 0):
+        parser.error("--timeout must be a finite number greater than zero")
     if args.output and args.output.exists():
         parser.error(f"Output already exists: {args.output}")
 
@@ -35,7 +40,8 @@ def main():
         except ImportError:
             parser.exit(1, "Error: install dependencies with pip install -r requirements.txt\n")
         try:
-            analysis = analyze_source_files(files, model=args.model)
+            options = {"timeout": args.timeout} if args.timeout is not None else {}
+            analysis = analyze_source_files(files, model=args.model, **options)
             result = analysis.model_dump_json(indent=2)
             if args.output:
                 with args.output.open("x", encoding="utf-8") as output:
