@@ -40,24 +40,28 @@ def response_body(data=CLAIMS):
 
 
 class AnalysisTests(unittest.TestCase):
-    def run_response(self, body, *, status=200, files=None, model="test-model", timeout=120.0):
+    def run_response(self, body, *, status=200, files=None, model="test-model", timeout=120.0,
+                     max_revisions=2):
         self.requests = []
 
         def handle(request):
             self.requests.append(request)
-            return httpx.Response(status, json=body)
+            result = body[min(len(self.requests) - 1, len(body) - 1)] if isinstance(body, list) else body
+            return httpx.Response(status, json=result)
 
         with OpenAI(api_key="test-key", base_url="https://api.example.test/v1",
                     max_retries=0,
                     http_client=httpx.Client(transport=httpx.MockTransport(handle))) as client:
             result = analyze_source_files(FILES if files is None else files,
-                                          client=client, model=model, timeout=timeout)
+                                          client=client, model=model, timeout=timeout,
+                                          max_revisions=max_revisions)
             self.assertFalse(client.is_closed())
             return result
 
     def test_real_sdk_parses_claims_and_sends_numbered_source(self):
         analysis = self.run_response(response_body())
         self.assertEqual(analysis.model_dump(), CLAIMS)
+        self.assertEqual(len(self.requests), 1)
         request = self.requests[0]
         payload = json.loads(request.content)
         self.assertEqual(request.url.path, "/v1/responses")
@@ -75,6 +79,64 @@ class AnalysisTests(unittest.TestCase):
                 data["claims"][0]["evidence"][0].update(changes)
                 with self.assertRaises(AnalysisError):
                     self.run_response(response_body(data))
+                self.assertEqual(len(self.requests), 3)
+
+    def test_revision_receives_all_errors_and_preserves_source(self):
+        invalid = copy.deepcopy(CLAIMS)
+        evidence = invalid["claims"][0]["evidence"]
+        evidence[0]["quote"] = "int main() {"
+        evidence.append(dict(evidence[0], path="missing.c"))
+        evidence.append(dict(evidence[0], end_line=99))
+        with self.assertLogs("openai_api", level="WARNING") as logs:
+            result = self.run_response([response_body(invalid), response_body()])
+        self.assertEqual(result.model_dump(), CLAIMS)
+        self.assertEqual(len(self.requests), 2)
+        self.assertIn("revision 1/2", logs.output[0])
+        request = json.loads(self.requests[1].content)
+        feedback = json.loads(request["input"])
+        self.assertEqual(feedback["files"], FILES)
+        self.assertEqual(feedback["previous_analysis"], invalid)
+        for fragment in ("evidence mismatch", "unknown file", "invalid evidence line range",
+                         "Actual source: 'int main(void) {'"):
+            self.assertIn(fragment, feedback["validation_errors"])
+        self.assertFalse(request["store"])
+        self.assertTrue(request["text"]["format"]["strict"])
+        self.assertIn("complete corrected analysis", request["instructions"].replace("\n", " "))
+
+    def test_second_revision_uses_latest_draft_and_rechecks_entire_result(self):
+        first = copy.deepcopy(CLAIMS)
+        first["claims"][0]["evidence"][0]["quote"] = "wrong quote"
+        second = copy.deepcopy(CLAIMS)
+        second["claims"].append(copy.deepcopy(second["claims"][0]))
+        second["claims"][1]["evidence"][0]["end_line"] = 99
+        result = self.run_response([response_body(first), response_body(second), response_body()])
+        self.assertEqual(result.model_dump(), CLAIMS)
+        self.assertEqual(len(self.requests), 3)
+        feedback = json.loads(json.loads(self.requests[2].content)["input"])
+        self.assertEqual(feedback["previous_analysis"], second)
+        self.assertIn("Claim 2", feedback["validation_errors"])
+        self.assertNotIn("wrong quote", feedback["validation_errors"])
+
+    def test_revision_limit_returns_detailed_error(self):
+        invalid = copy.deepcopy(CLAIMS)
+        invalid["claims"][0]["evidence"][0]["quote"] = "wrong quote"
+        with self.assertRaisesRegex(AnalysisError, "failed after 2 revision") as raised:
+            self.run_response(response_body(invalid))
+        self.assertEqual(len(self.requests), 3)
+        self.assertIn("src/main.c:1-1", str(raised.exception))
+        self.assertIn("Actual source:", str(raised.exception))
+
+    def test_revision_can_be_disabled(self):
+        invalid = copy.deepcopy(CLAIMS)
+        invalid["claims"][0]["evidence"][0]["quote"] = "wrong quote"
+        with self.assertRaisesRegex(AnalysisError, "failed after 0 revision"):
+            self.run_response(response_body(invalid), max_revisions=0)
+        self.assertEqual(len(self.requests), 1)
+
+    def test_invalid_revision_limit_is_rejected(self):
+        for limit in (-1, 1.5, True):
+            with self.subTest(limit=limit), self.assertRaises(ValueError):
+                analyze_source_files(FILES, max_revisions=limit)
 
     def test_multiline_quote_preserves_indentation(self):
         data = copy.deepcopy(CLAIMS)
@@ -93,6 +155,13 @@ class AnalysisTests(unittest.TestCase):
         for body in (refusal, incomplete, empty, invalid):
             with self.subTest(body=body), self.assertRaises(AnalysisError):
                 self.run_response(body)
+            self.assertEqual(len(self.requests), 1)
+
+        bad_citation = copy.deepcopy(CLAIMS)
+        bad_citation["claims"][0]["evidence"][0]["quote"] = "wrong quote"
+        with self.assertRaisesRegex(AnalysisError, "refused"):
+            self.run_response([response_body(bad_citation), refusal])
+        self.assertEqual(len(self.requests), 2)
 
     def test_api_errors_do_not_expose_response_body(self):
         for status in (401, 429, 500):
@@ -100,6 +169,7 @@ class AnalysisTests(unittest.TestCase):
                 self.run_response({"error": {"message": "private source code"}}, status=status)
             self.assertIn(f"HTTP {status}", str(raised.exception))
             self.assertNotIn("private source code", str(raised.exception))
+            self.assertEqual(len(self.requests), 1)
 
     def test_missing_key_and_oversized_input_fail_before_network(self):
         with patch.dict(os.environ, {}, clear=True):

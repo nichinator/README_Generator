@@ -63,6 +63,17 @@ refused, or invalid responses. The JSON source payload is limited to 200,000
 characters for this small-project prototype; this is not an exact token count.
 Oversized input is rejected without truncation. Requests use `store=False`.
 
+When citation validation fails, the program sends the original source, the latest
+analysis, and all citation errors back to the API for revision. Every revised
+analysis is checked again. It makes at most two revision calls after the initial
+generation, reports revision progress on stderr, and stops with detailed errors
+if the final attempt still fails. Invalid claims are never saved as a successful
+result. Revisions use additional API tokens and time; they are separate from SDK
+retries for network failures. Python callers can set `max_revisions=0` to disable
+revision or another non-negative integer to change the limit. API failures,
+refusals, incomplete responses, and malformed structured output are not sent
+through the citation revision loop.
+
 Citation checks confirm that referenced files, line ranges, and quotes match the
 input. They do **not** establish that a claim correctly interprets the code.
 Semantic verification and final README/evidence-report rendering are separate
