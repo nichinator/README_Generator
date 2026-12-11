@@ -1,0 +1,139 @@
+import contextlib
+import copy
+import io
+import json
+import os
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+
+import httpx
+from openai import OpenAI
+
+import main
+from openai_api import AnalysisError, ProjectAnalysis, analyze_source_files
+from preprocessing import collect_source_files
+
+
+FILES = [{"path": "src/main.c", "content": "1: int main(void) {\n2:     return 0;\n3: }"}]
+CLAIMS = {
+    "claims": [{
+        "category": "function_interfaces",
+        "statement": "The entry point is main(void), returning int.",
+        "evidence": [{"path": "src/main.c", "start_line": 1, "end_line": 1,
+                      "quote": "int main(void) {"}],
+    }],
+    "unknowns": ["The build command is not established by the source."],
+}
+
+
+def response_body(data=CLAIMS):
+    return {
+        "id": "resp_test", "object": "response", "created_at": 0,
+        "status": "completed", "model": "test-model",
+        "output": [{"id": "msg_test", "type": "message", "role": "assistant",
+                    "status": "completed", "content": [{"type": "output_text",
+                    "text": json.dumps(data), "annotations": []}]}],
+        "parallel_tool_calls": False, "tool_choice": "auto", "tools": [],
+    }
+
+
+class AnalysisTests(unittest.TestCase):
+    def run_response(self, body, *, status=200, files=None, model="test-model"):
+        self.requests = []
+
+        def handle(request):
+            self.requests.append(request)
+            return httpx.Response(status, json=body)
+
+        with OpenAI(api_key="test-key", base_url="https://api.example.test/v1",
+                    max_retries=0,
+                    http_client=httpx.Client(transport=httpx.MockTransport(handle))) as client:
+            result = analyze_source_files(FILES if files is None else files,
+                                          client=client, model=model)
+            self.assertFalse(client.is_closed())
+            return result
+
+    def test_real_sdk_parses_claims_and_sends_numbered_source(self):
+        analysis = self.run_response(response_body())
+        self.assertEqual(analysis.model_dump(), CLAIMS)
+        request = self.requests[0]
+        payload = json.loads(request.content)
+        self.assertEqual(request.url.path, "/v1/responses")
+        self.assertEqual(json.loads(payload["input"]), {"files": FILES})
+        self.assertEqual(payload["model"], "test-model")
+        self.assertFalse(payload["store"])
+        self.assertTrue(payload["text"]["format"]["strict"])
+
+    def test_fabricated_citations_are_rejected(self):
+        for changes in ({"path": "missing.c"}, {"end_line": 99},
+                        {"start_line": 3, "end_line": 1},
+                        {"quote": "int main(int argc, char **argv) {"}):
+            with self.subTest(changes=changes):
+                data = copy.deepcopy(CLAIMS)
+                data["claims"][0]["evidence"][0].update(changes)
+                with self.assertRaises(AnalysisError):
+                    self.run_response(response_body(data))
+
+    def test_multiline_quote_preserves_indentation(self):
+        data = copy.deepcopy(CLAIMS)
+        data["claims"][0]["evidence"][0].update(
+            end_line=3, quote="int main(void) {\n    return 0;\n}")
+        self.run_response(response_body(data))
+
+    def test_refusal_incomplete_empty_and_invalid_output(self):
+        refusal = response_body()
+        refusal["output"][0]["content"] = [{"type": "refusal", "refusal": "No."}]
+        incomplete = response_body()
+        incomplete.update(status="incomplete", incomplete_details={"reason": "max_output_tokens"})
+        empty = response_body()
+        empty["output"] = []
+        invalid = response_body({"claims": [{"statement": "No evidence"}], "unknowns": []})
+        for body in (refusal, incomplete, empty, invalid):
+            with self.subTest(body=body), self.assertRaises(AnalysisError):
+                self.run_response(body)
+
+    def test_api_errors_do_not_expose_response_body(self):
+        for status in (401, 429, 500):
+            with self.subTest(status=status), self.assertRaises(AnalysisError) as raised:
+                self.run_response({"error": {"message": "private source code"}}, status=status)
+            self.assertIn(f"HTTP {status}", str(raised.exception))
+            self.assertNotIn("private source code", str(raised.exception))
+
+    def test_missing_key_and_oversized_input_fail_before_network(self):
+        with patch.dict(os.environ, {}, clear=True):
+            with self.assertRaisesRegex(AnalysisError, "OPENAI_API_KEY"):
+                analyze_source_files(FILES)
+        with self.assertRaises(ValueError):
+            analyze_source_files([])
+        with self.assertRaises(ValueError):
+            analyze_source_files(FILES + FILES)
+        with self.assertRaisesRegex(ValueError, "exceeds"):
+            analyze_source_files([{"path": "large.c", "content": "x" * 200_001}])
+
+    def test_environment_model(self):
+        with patch.dict(os.environ, {"OPENAI_MODEL": "chosen-model"}):
+            self.run_response(response_body(), model=None)
+        self.assertEqual(json.loads(self.requests[0].content)["model"], "chosen-model")
+
+    def test_cli_writes_json_and_refuses_overwrite(self):
+        with tempfile.TemporaryDirectory() as directory:
+            project = Path(directory)
+            (project / "main.c").write_text("int main(void) { return 0; }\n")
+            output = project / "claims.json"
+            args = ["main.py", directory, "--analyze", "--output", str(output)]
+            with patch("sys.argv", args), contextlib.redirect_stderr(io.StringIO()):
+                with patch("openai_api.analyze_source_files",
+                           return_value=ProjectAnalysis.model_validate(CLAIMS)) as analyze:
+                    main.main()
+                    analyze.assert_called_once_with(collect_source_files(project), model=None)
+                    self.assertEqual(json.loads(output.read_text()), CLAIMS)
+                    with self.assertRaises(SystemExit):
+                        main.main()
+                    self.assertEqual(analyze.call_count, 1)
+                    self.assertEqual(json.loads(output.read_text()), CLAIMS)
+
+
+if __name__ == "__main__":
+    unittest.main()

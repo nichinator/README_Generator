@@ -6,9 +6,20 @@ from preprocessing import collect_source_files
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Collect and preprocess C/C++ source files.")
+    parser = argparse.ArgumentParser(
+        description="Collect C/C++ source files and optionally analyze them with OpenAI."
+    )
     parser.add_argument("project", type=Path, help="Path to the project directory")
+    parser.add_argument("--analyze", action="store_true",
+                        help="Send source code to OpenAI and return structured claims as JSON")
+    parser.add_argument("--model", help="OpenAI model (defaults to OPENAI_MODEL or gpt-6.1-terra)")
+    parser.add_argument("-o", "--output", type=Path,
+                        help="Save analysis JSON to a new file instead of stdout")
     args = parser.parse_args()
+    if (args.model or args.output) and not args.analyze:
+        parser.error("--model and --output require --analyze")
+    if args.output and args.output.exists():
+        parser.error(f"Output already exists: {args.output}")
 
     try:
         files = collect_source_files(args.project)
@@ -17,6 +28,26 @@ def main():
 
     if not files:
         parser.exit(1, "Error: no C/C++ source or header files found.\n")
+
+    if args.analyze:
+        try:
+            from openai_api import AnalysisError, analyze_source_files
+        except ImportError:
+            parser.exit(1, "Error: install dependencies with pip install -r requirements.txt\n")
+        try:
+            analysis = analyze_source_files(files, model=args.model)
+            result = analysis.model_dump_json(indent=2)
+            if args.output:
+                with args.output.open("x", encoding="utf-8") as output:
+                    output.write(result + "\n")
+            else:
+                print(result)
+        except (AnalysisError, OSError, ValueError) as error:
+            parser.exit(1, f"Error: {error}\n")
+        print(f"Generated {len(analysis.claims)} candidate claims; "
+              "citation locations and quotes checked. Semantic review is still required.",
+              file=sys.stderr)
+        return
 
     for index, source in enumerate(files):
         if index:

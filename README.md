@@ -1,0 +1,69 @@
+# Evidence-based README generator for C/C++ projects
+
+Collects source and header files, preserves their line numbers, and optionally
+uses OpenAI to extract structured documentation claims with source evidence.
+Requires Python 3.10 or newer.
+
+## Setup
+
+```sh
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install -r requirements.txt
+export OPENAI_API_KEY="your-api-key"
+```
+
+The API key is read from the environment. `.env` files are not loaded automatically.
+
+## Usage
+
+Preview the collected source without making an API request:
+
+```sh
+python main.py /path/to/c-or-cpp-project
+```
+
+Analyze the source and save candidate claims:
+
+```sh
+python main.py /path/to/c-or-cpp-project --analyze --output claims.json
+```
+
+Analysis sends the collected source text to OpenAI and uses API credits. Existing
+output files are never overwritten. Omit `--output` to print JSON to stdout.
+Set `OPENAI_MODEL` or pass `--model` to override the default `gpt-6.1-terra`;
+the selected model must support the Responses API and Structured Outputs.
+
+## API component
+
+`openai_api.analyze_source_files(files)` accepts the dictionaries returned by
+`preprocessing.collect_source_files()` and returns a `ProjectAnalysis` model:
+
+- `claims`: categorized statements about description, functionality, command-line
+  arguments, default values, function interfaces, and input/output behavior.
+- Each claim has `evidence` entries with `path`, inclusive `start_line` and
+  `end_line`, and an exact source `quote` without the line-number prefixes.
+- `unknowns`: information that cannot be established from the supplied source.
+
+The API uses a Pydantic schema, a 120-second request timeout, up to two SDK retries
+for transient failures, and a 16,000-token output limit. It rejects incomplete,
+refused, or invalid responses. The JSON source payload is limited to 200,000
+characters for this small-project prototype; this is not an exact token count.
+Oversized input is rejected without truncation. Requests use `store=False`.
+
+Citation checks confirm that referenced files, line ranges, and quotes match the
+input. They do **not** establish that a claim correctly interprets the code.
+Semantic verification and final README/evidence-report rendering are separate
+pipeline stages and are not implemented here.
+
+API references: [Python quickstart](https://developers.openai.com/api/docs/quickstart),
+[Structured Outputs](https://developers.openai.com/api/docs/guides/structured-outputs).
+
+## Tests
+
+```sh
+python -m unittest discover -s tests -v
+```
+
+Tests use a mocked HTTP transport with the real SDK; no API key or paid requests
+are needed.
